@@ -1345,7 +1345,16 @@ fn halign_and_justify_row(
         .logical_rect()
         .min
         .x;
-    let original_max_x = glyphs[last_kept].logical_rect().max.x;
+    // The right end is the furthest right any kept glyph reaches, not the end of the last one
+    // in visual order: a reordered right-to-left block is its base and then its zero-width
+    // marks, and a mark ends inside its base (Thaana, where nearly every letter has a mark,
+    // came out one letter short and was drawn past its row).
+    let original_max_x = glyphs
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| kept(i))
+        .map(|(_, glyph)| glyph.logical_rect().max.x)
+        .fold(glyphs[last_kept].logical_rect().max.x, f32::max);
     let original_width = original_max_x - original_min_x;
 
     let target_width = if justify && num_glyphs_in_range > 1 {
@@ -4089,6 +4098,35 @@ mod tests {
             alef.pos.x,
             alef.max_x()
         );
+    }
+
+    /// A right-to-left row whose clusters are bases with marks is as wide as its glyphs:
+    /// the base drawn at the right end is inside the row, not past it (Thaana, where nearly
+    /// every letter carries a vowel mark, was cut at its start).
+    #[test]
+    #[cfg(feature = "default_fonts")]
+    fn rtl_row_with_marks_is_as_wide_as_its_glyphs() {
+        let mut fonts = FontsImpl::new(TextOptions::default(), hack_only());
+        for text in [
+            "\u{5D0}\u{301}\u{5D1}",
+            "\u{5D0}\u{301}\u{5D1}\u{301}",
+            "\u{5D0}\u{5D1}\u{301}",
+        ] {
+            let galley = layout_simple(&mut fonts, text);
+            let row = &galley.rows[0].row;
+            let ink = row.glyphs.iter().map(Glyph::max_x).fold(0.0, f32::max);
+            let sum: f32 = row.glyphs.iter().map(|g| g.advance_width).sum();
+            assert!(
+                // (Positions are rounded to pixels: within one of the advances.)
+                ink <= row.size.x + 0.01 && (row.size.x - sum).abs() <= 1.0,
+                "{text:?}: row width {} but its glyphs reach {ink} and advance {sum}: {:?}",
+                row.size.x,
+                row.glyphs
+                    .iter()
+                    .map(|g| (g.chr, g.pos.x, g.advance_width))
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 
     /// A base and a mark that the font draws as two glyphs of one cluster
